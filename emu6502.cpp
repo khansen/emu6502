@@ -2,6 +2,7 @@
 #include <vcl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <alloc.h>
 #pragma hdrstop
 
@@ -14,10 +15,6 @@
 #pragma resource "*.dfm"
 TMainForm *MainForm;
 
-extern Flags;
-
-void *ROMpointer;
-FILE *nesfile;
 char *PRGpointer;
 char *CHRpointer;
 
@@ -58,13 +55,11 @@ unsigned char   SpriteRAM[0x100];
 unsigned char   TilePatterns[0x10000 * 8];
 
 char textbuffer[128];
-char romfilename[256];
-char NESheader[16];
 
 //---------------------------------------------------------------------------
 // NES palette
 
-NESPalette[] = { 117, 117, 117,
+int NESPalette[] = { 117, 117, 117,
                   39,  27, 143,
                    0,   0, 171,
                   71,   0, 159,
@@ -139,68 +134,65 @@ __fastcall TMainForm::TMainForm(TComponent* Owner)
 
 
 
+// Commit a new mapper 0 image only after reading all of its data.
+static bool LoadImage(FILE *file)
+{
+unsigned char header[16];
+if (fread(header, 1, sizeof(header), file) != sizeof(header)
+    || memcmp(header, "NES\x1A", 4) != 0)
+    return false;
+unsigned char mapper = (header[6] >> 4) | (header[7] & 0xF0);
+if (mapper != 0 || (header[4] != 1 && header[4] != 2) || header[5] > 1)
+    return false;
+if ((header[6] & 4) && fseek(file, 512, SEEK_CUR) != 0)
+    return false;
+
+size_t prgsize = header[4] * 16384;
+char *prg = (char *)malloc(prgsize);
+char *chr = (char *)calloc(8192, 1);
+if (!prg || !chr || fread(prg, 1, prgsize, file) != prgsize
+    || (header[5] && fread(chr, 1, 8192, file) != 8192))
+    {
+    free(prg);
+    free(chr);
+    return false;
+    }
+
+free(PRGpointer);
+free(CHRpointer);
+PRGpointer = prg;
+CHRpointer = chr;
+PRGcount = header[4];
+CHRcount = header[5];
+Mapper = mapper;
+Mirroring = (header[6] & 1) != 0;
+memcpy(PPUmemory, chr, 8192);
+memcpy(&CPUmemory[0x8000], prg, prgsize);
+if (PRGcount == 1)
+    memcpy(&CPUmemory[0xC000], prg, 0x4000);
+PC = CPUmemory[0xFFFC] | (CPUmemory[0xFFFD] << 8);
+ROMloaded = true;
+return true;
+}
+
+//---------------------------------------------------------------------------
+
 void __fastcall TMainForm::LoadROM1Click(TObject *Sender)
 {
+if (!OpenDialog->Execute())
+    return;
 
-Timer1->Enabled = false;
-
-if(OpenDialog->Execute() == 0) return;
-
-if (ROMloaded == true)
+FILE *file = fopen(OpenDialog->FileName.c_str(), "rb");
+bool loaded = file && LoadImage(file);
+if (file)
+    fclose(file);
+if (!loaded)
     {
-    free(PRGpointer);
-    free(CHRpointer);
+    Application->MessageBox("Could not read a supported mapper 0 image.", "Error loading ROM", 0);
+    return;
     }
 
-wsprintf(romfilename, "%s", OpenDialog->FileName);
-nesfile = fopen(romfilename,"rb");
-fread(&NESheader, 1, 16, nesfile);
-PRGcount = NESheader[4];
-CHRcount = NESheader[5];
-Mapper = NESheader[6] >> 4;
-Mapper |= NESheader[7];
-
-PRGpointer = (char *)malloc(PRGcount * 16384);
-if (PRGpointer == 0)
-    Application->MessageBox("Could not allocate memory for PRG-ROM!", "Error loading ROM", 0);
-fread(PRGpointer, 1, PRGcount * 16384, nesfile);
-
-CHRpointer = (char *)malloc(CHRcount * 8192);
-if (CHRpointer == 0)
-    Application->MessageBox("Could not allocate memory for CHR-ROM!", "Error loading ROM", 0);
-fread(CHRpointer, 1, CHRcount * 8192, nesfile);
-
-fclose(nesfile);
-
-ROMloaded = true;
-
-switch (Mapper)
-    {
-    case 0x00:
-        memcpy(PPUmemory, CHRpointer, 0x2000);
-    if (PRGcount == 2)
-        memcpy(&CPUmemory[0x8000], PRGpointer, 0x8000);
-    else
-        {
-        memcpy(&CPUmemory[0x8000], PRGpointer, 0x4000);
-        memcpy(&CPUmemory[0xC000], PRGpointer, 0x4000);
-        }
-    break;
-
-    default:
-    Application->MessageBox("Mapper type not supported.", "Error message", 0);
-    free(PRGpointer);
-    free(CHRpointer);
-    ROMloaded = false;
-    }
-
-ROMpointer = &CPUmemory[0xFFFC];    //0xFFFC = Reset Vector
-PC = *(unsigned short *)ROMpointer; // Set initial PC to Reset Vector
-
-//
-
-wsprintf(textbuffer, "ROM loaded. (%s)", ExtractFileName(OpenDialog->FileName));
-LogForm->LogMemo->Lines->Add(textbuffer);
+LogForm->LogMemo->Lines->Add("ROM loaded. (" + ExtractFileName(OpenDialog->FileName) + ")");
 wsprintf(textbuffer, "Mapper: %d", Mapper);
 LogForm->LogMemo->Lines->Add(textbuffer);
 wsprintf(textbuffer, "PRG banks (16K): %d", PRGcount);
@@ -224,6 +216,8 @@ if (ROMloaded == true)
     {
     free(PRGpointer);
     free(CHRpointer);
+    PRGpointer = CHRpointer = NULL;
+    ROMloaded = false;
     }
 Timer1->Enabled = false;
 Application->Terminate();
@@ -239,22 +233,11 @@ LogForm->Show();
 void __fastcall TMainForm::FormCreate(TObject *Sender)
 {
 
-char bp1;
-char bp2;
 int index = 0;
-
 for (int a=0; a<65536; a++)
-    {
-    bp1 = a & 0xFF;
-    bp2 = a >> 8;
-    bp2 = _rotl(bp2, 1);
-    for (int b=0; b<8; b++)
-        {
-        bp1 = _rotl(bp1, 1);
-        bp2 = _rotl(bp2, 1);
-        TilePatterns[index++] = (bp1 & 1) | (bp2 & 2);
-        }
-    }
+    for (int bit=7; bit>=0; bit--)
+        TilePatterns[index++] =
+            (unsigned char)(((a >> bit) & 1) | (((a >> (bit + 8)) & 1) << 1));
 }
 //---------------------------------------------------------------------------
 
