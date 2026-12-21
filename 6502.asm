@@ -619,7 +619,9 @@ sub     ebp,ebx
 jmp     [Opcodes + eax*4]
 
 unused:
-ret
+; End this scanline through the normal register and stack cleanup.
+xor     ebp,ebp
+CheckCounter
 
 RTI:
 mov     [Flags.Brkflag],0
