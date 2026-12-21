@@ -1,0 +1,16 @@
+* text=auto
+# Preserve the original C++Builder, DOS and TASM file formats.
+*.cpp -text whitespace=cr-at-eol
+*.h -text whitespace=cr-at-eol
+*.bpr -text
+*.asm -text whitespace=cr-at-eol
+*.bat -text
+*.txt -text
+*.INC -text
+*.CPP -text
+*.BPR -text
+*.H -text
+*.dfm binary
+*.DFM binary
+*.res binary
+*.RES binary
